@@ -2,7 +2,7 @@ plugins {
     `java-library`
 }
 
-group = "io.github.ananiaslitz"
+group = "io.github.netivot-io"
 version = "1.0.0"
 
 java {

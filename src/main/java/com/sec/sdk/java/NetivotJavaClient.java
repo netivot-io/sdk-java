@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sec.sdk.java.NetivotModels.ExecutionDetails;
 import com.sec.sdk.java.NetivotModels.ExecutionSnapshot;
+import com.sec.sdk.java.NetivotModels.HeartbeatResponse;
+import com.sec.sdk.java.NetivotModels.PollTaskResponse;
+import com.sec.sdk.java.NetivotModels.QueryWorkflowResponse;
 import com.sec.sdk.java.NetivotModels.RetryPolicy;
 import com.sec.sdk.java.NetivotModels.Tenant;
 import com.sec.sdk.java.NetivotModels.WorkflowSummary;
@@ -42,11 +45,11 @@ public class NetivotJavaClient implements AutoCloseable {
     private final RetryPolicy retryPolicy;
 
     public NetivotJavaClient(String baseUrl) {
-        this(baseUrl, "default", null, Duration.ofSeconds(15), SHARED_CLIENT, false, RetryPolicy.NONE);
+        this(baseUrl, "default", null, Duration.ofSeconds(15), SHARED_CLIENT, false, RetryPolicy.DEFAULT);
     }
 
     public NetivotJavaClient(String baseUrl, String tenantId, String bearerToken) {
-        this(baseUrl, tenantId, bearerToken, Duration.ofSeconds(15), SHARED_CLIENT, false, RetryPolicy.NONE);
+        this(baseUrl, tenantId, bearerToken, Duration.ofSeconds(15), SHARED_CLIENT, false, RetryPolicy.DEFAULT);
     }
 
     public NetivotJavaClient(
@@ -210,6 +213,128 @@ public class NetivotJavaClient implements AutoCloseable {
         String safeId = encodePath(requireNonBlank(executionId, "executionId"));
         Map<String, String> headers = Map.of("Idempotency-Key", UUID.randomUUID().toString());
         return sendWithRetry("POST", "/v1/admin/executions/" + safeId + "/retry", null, headers, new TypeReference<>() {});
+    }
+
+    public PollTaskResponse pollTask(String queueName, String workerId, long leaseMs, String tenantIdOverride) {
+        requireNonBlank(queueName, "queueName");
+        requireNonBlank(workerId, "workerId");
+        long effectiveLease = leaseMs > 0 ? leaseMs : 30_000L;
+        Map<String, String> headers = buildTenantHeaders(tenantIdOverride, null, null, null);
+        // PollTask claims a lease; never auto-retry on lost response to avoid double-claiming.
+        return sendOnce(
+            "POST",
+            "/v1/tasks/poll",
+            Map.of("queue_name", queueName, "worker_id", workerId, "lease_ms", effectiveLease),
+            headers,
+            new TypeReference<>() {}
+        );
+    }
+
+    public boolean heartbeatTask(String taskId, String taskToken, long leaseMs, String tenantIdOverride, String traceparent) {
+        requireNonBlank(taskId, "taskId");
+        requireNonBlank(taskToken, "taskToken");
+        long effectiveLease = leaseMs > 0 ? leaseMs : 30_000L;
+        Map<String, String> headers = buildTenantHeaders(tenantIdOverride, null, null, traceparent);
+        HeartbeatResponse resp = sendOnce(
+            "POST",
+            "/v1/tasks/" + encodePath(taskId) + "/heartbeat",
+            Map.of("task_token", taskToken, "lease_ms", effectiveLease),
+            headers,
+            new TypeReference<>() {}
+        );
+        return resp != null && resp.renewed();
+    }
+
+    public ExecutionSnapshot completeTask(
+        String taskId,
+        String taskToken,
+        Map<String, Object> result,
+        String tenantIdOverride,
+        String traceparent
+    ) {
+        requireNonBlank(taskId, "taskId");
+        requireNonBlank(taskToken, "taskToken");
+        Map<String, String> headers = buildTenantHeaders(tenantIdOverride, "task-complete:" + taskId + ":" + taskToken, null, traceparent);
+        return sendWithRetry(
+            "POST",
+            "/v1/tasks/" + encodePath(taskId) + "/complete",
+            Map.of("task_token", taskToken, "result", result != null ? result : Map.of()),
+            headers,
+            new TypeReference<>() {}
+        );
+    }
+
+    public ExecutionSnapshot failTask(
+        String taskId,
+        String taskToken,
+        String errorMessage,
+        String tenantIdOverride,
+        String traceparent
+    ) {
+        requireNonBlank(taskId, "taskId");
+        requireNonBlank(taskToken, "taskToken");
+        Map<String, String> headers = buildTenantHeaders(tenantIdOverride, "task-fail:" + taskId + ":" + taskToken, null, traceparent);
+        return sendWithRetry(
+            "POST",
+            "/v1/tasks/" + encodePath(taskId) + "/fail",
+            Map.of("task_token", taskToken, "error_message", errorMessage != null ? errorMessage : "Task failed"),
+            headers,
+            new TypeReference<>() {}
+        );
+    }
+
+    public ExecutionSnapshot updateWorkflow(
+        String workflowName,
+        String executionId,
+        String event,
+        Map<String, Object> data,
+        String idempotencyKey,
+        String tenantIdOverride
+    ) {
+        String safeWf = encodePath(requireNonBlank(workflowName, "workflowName"));
+        String safeId = encodePath(requireNonBlank(executionId, "executionId"));
+        requireNonBlank(event, "event");
+        Map<String, String> headers = buildTenantHeaders(tenantIdOverride, nonBlankOrUuid(idempotencyKey), null, null);
+        return sendWithRetry(
+            "POST",
+            "/v1/workflows/" + safeWf + "/executions/" + safeId + "/update",
+            Map.of("event", event, "data", data != null ? data : Map.of()),
+            headers,
+            new TypeReference<>() {}
+        );
+    }
+
+    public QueryWorkflowResponse queryWorkflow(
+        String workflowName,
+        String executionId,
+        String expression,
+        String tenantIdOverride
+    ) {
+        String safeWf = encodePath(requireNonBlank(workflowName, "workflowName"));
+        String safeId = encodePath(requireNonBlank(executionId, "executionId"));
+        requireNonBlank(expression, "expression");
+        Map<String, String> headers = buildTenantHeaders(tenantIdOverride, null, null, null);
+        return sendWithRetry(
+            "POST",
+            "/v1/workflows/" + safeWf + "/executions/" + safeId + "/query",
+            Map.of("expression", expression),
+            headers,
+            new TypeReference<>() {}
+        );
+    }
+
+    private Map<String, String> buildTenantHeaders(
+        String tenantIdOverride,
+        String idempotencyKey,
+        String traceId,
+        String traceparent
+    ) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("X-Tenant-Id", (tenantIdOverride != null && !tenantIdOverride.isBlank()) ? tenantIdOverride : this.tenantId);
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) headers.put("Idempotency-Key", idempotencyKey);
+        if (traceId != null && !traceId.isBlank()) headers.put("X-Trace-Id", traceId);
+        if (traceparent != null && !traceparent.isBlank()) headers.put("traceparent", traceparent);
+        return headers;
     }
 
     private <T> T sendWithRetry(

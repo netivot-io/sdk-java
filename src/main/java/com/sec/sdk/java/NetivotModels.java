@@ -61,6 +61,30 @@ public final class NetivotModels {
         @JsonProperty("updated_at") String updatedAt
     ) {}
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PollTaskResponse(
+        @JsonProperty("found") boolean found,
+        @JsonProperty("task_id") String taskId,
+        @JsonProperty("task_token") String taskToken,
+        @JsonProperty("execution_id") String executionId,
+        @JsonProperty("state_name") String stateName,
+        @JsonProperty("payload") Map<String, Object> payload,
+        @JsonProperty("traceparent") String traceparent
+    ) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record HeartbeatResponse(
+        @JsonProperty("renewed") boolean renewed
+    ) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record QueryWorkflowResponse(
+        @JsonProperty("executionId") String executionId,
+        @JsonProperty("currentState") String currentState,
+        @JsonProperty("status") String status,
+        @JsonProperty("result") Object result
+    ) {}
+
     public record RetryPolicy(int maxAttempts, long baseDelayMs, long maxDelayMs) {
         public static final RetryPolicy NONE = new RetryPolicy(1, 0, 0);
         public static final RetryPolicy DEFAULT = new RetryPolicy(3, 100, 2_000);
